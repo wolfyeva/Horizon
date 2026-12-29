@@ -1,0 +1,47 @@
+name: Validate history on upstream
+on:
+  push:
+    branches: ['checks/repro-history']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 746636a825e737408178eb0a34d0ce55a13e160c
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.13.10"
+          python-version: "3.12"
+          enable-cache: false
+      - run: uv lock --check && uv sync --locked --extra dev
+      - run: uv run --locked --extra dev horizon --version
+      - name: Reproduce on unmodified upstream
+        run: |
+          uv run --locked --extra dev python - <<'PY'
+          import asyncio
+          from datetime import date
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from src.processing.history import HistorySearchTool, _tokenize
+
+          with TemporaryDirectory() as folder:
+              archive = Path(folder) / "horizon-2026-04-01.md"
+              archive.write_text("".join(
+                  f"### [{city}](https://example.org/{slug})\n\nNews\n\nrss · Example · Apr 1, 10:00\n\n---\n\n"
+                  for city, slug in [("İstanbul", "a"), ("İzmir", "b")]
+              ), encoding="utf-8")
+              tool = HistorySearchTool(Path(folder))
+              def titles(query):
+                  hits = asyncio.run(tool.execute({"query": query}, before=date(2026, 4, 2)))
+                  result = sorted(hit["title"] for hit in hits)
+                  print(repr(query), _tokenize(query), "->", result)
+                  return result
+              print("tokens:", _tokenize("İstanbul"), _tokenize("İzmir"))
+              answers = [titles(q) for q in ("istanbul", "İstanbul", "I\u0307stanbul", "ıstanbul")]
+              assert answers == [[], ["İstanbul", "İzmir"], ["İstanbul", "İzmir"], []], answers
+          PY
