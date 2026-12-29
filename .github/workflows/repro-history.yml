@@ -38,7 +38,7 @@ jobs:
               tool = HistorySearchTool(Path(folder))
               def titles(query):
                   hits = asyncio.run(tool.execute({"query": query}, before=date(2026, 4, 2)))
-                  result = sorted(hit["title"] for hit in hits)
+                  result = sorted(hit["title"].removeprefix("2026-04-01 — ") for hit in hits)
                   print(repr(query), _tokenize(query), "->", result)
                   return result
               print("tokens:", _tokenize("İstanbul"), _tokenize("İzmir"))
