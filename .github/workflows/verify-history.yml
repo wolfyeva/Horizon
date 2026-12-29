@@ -1,0 +1,67 @@
+name: Validate history search
+on:
+  push:
+    branches: ['checks/history-fix']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: a54b02927a9999d8270bf9d5f1317f6423a5dde1
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.13.10"
+          python-version: "${{ matrix.python }}"
+          enable-cache: false
+      - run: uv lock --check && uv sync --locked --extra dev
+      - run: uv run --locked --extra dev horizon --version
+      - name: Verify that all three cases fail before the fix
+        run: |
+          git diff --check HEAD^ HEAD
+          git restore --source=HEAD^ -- src/processing/history.py
+          rc=0
+          uv run --locked --extra dev pytest -q tests/test_history.py -k tr-dotted --junitxml=/tmp/before.xml || rc=$?
+          test "$rc" = 1
+          python -c 'import xml.etree.ElementTree as ET; t=ET.parse("/tmp/before.xml"); assert len(t.findall(".//failure")) == 3 and not t.findall(".//error")'
+          git restore --source=HEAD -- src/processing/history.py
+      - name: Verify the regression cases
+        run: uv run --locked --extra dev pytest -q tests/test_history.py -k tr-dotted
+      - name: Search a two-story archive
+        run: |
+          uv run --locked --extra dev python - <<'PY'
+          import asyncio
+          from datetime import date
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from src.processing.history import HistorySearchTool, _tokenize
+
+          with TemporaryDirectory() as folder:
+              archive = Path(folder) / "horizon-2026-04-01.md"
+              archive.write_text("".join(
+                  f"### [{city}](https://example.org/{slug})\n\nNews\n\nrss · Example · Apr 1, 10:00\n\n---\n\n"
+                  for city, slug in [("İstanbul", "a"), ("İzmir", "b")]
+              ), encoding="utf-8")
+              tool = HistorySearchTool(Path(folder))
+              def titles(query):
+                  hits = asyncio.run(tool.execute({"query": query}, before=date(2026, 4, 2)))
+                  result = sorted(hit["title"].removeprefix("2026-04-01 — ") for hit in hits)
+                  print(repr(query), _tokenize(query), "->", result)
+                  return result
+              print("tokens:", _tokenize("İstanbul"), _tokenize("İzmir"))
+              answers = [titles(q) for q in ("istanbul", "İstanbul", "I\u0307stanbul", "ıstanbul")]
+              assert answers == [["İstanbul"], ["İstanbul"], ["İstanbul"], []], answers
+          PY
+      - name: Run the full suite
+        run: uv run --locked --extra dev pytest -q
+      - name: Build the wheel and source distribution
+        run: uv build
